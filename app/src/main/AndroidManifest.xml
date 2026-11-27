@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Float the bubble above the carrom game. A special permission: granted in Settings,
+         never through a runtime-permission dialog. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Keep the overlay alive while the player is in another app. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- targetSdk 34+ requires a type-specific permission for every foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Required by the screen-capture service. Declared at every API level (harmless below 34,
+         enforced from 34); no runtime dialog is involved - consent comes from
+         MediaProjectionManager.createScreenCaptureIntent(). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+    <!-- API 33+: without this the foreground notification is hidden from the notification drawer. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.CarromAI">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.CarromAI"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            specialUse justification: this service exists only to keep a small, user-started
+            floating bubble above another app. No other foreground service type describes
+            "show an assistant overlay". It deliberately does NOT declare mediaProjection:
+            the bubble must work without any screen-capture consent, and Android 14+ refuses to
+            start a mediaProjection service without one.
+            Google Play asks for this subtype text during review.
+        -->
+        <service
+            android:name=".service.OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating carrom assistant bubble, started by the user" />
+        </service>
+
+        <!--
+            Milestone 2.1: screen capture. Separate from the overlay on purpose - it is started
+            only after the user grants MediaProjection consent, and it must be able to die
+            (status-bar chip, screen lock) without taking the bubble with it.
+            Since Android 14 this service cannot be started before that consent exists.
+        -->
+        <service
+            android:name=".capture.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+    </application>
+
+</manifest>

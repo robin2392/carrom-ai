@@ -1,0 +1,67 @@
+<resources>
+    <string name="app_name">CarromAI</string>
+
+    <string name="main_title">CarromAI</string>
+    <string name="main_subtitle">Floating assistant foundation</string>
+
+    <string name="permission_overlay_title">Display over other apps</string>
+    <string name="permission_overlay_description">Required so the bubble can float above the carrom game.</string>
+    <string name="permission_notifications_title">Notifications</string>
+    <string name="permission_notifications_description">Android 13 and newer needs this to show the assistant\'s foreground notification.</string>
+    <string name="permission_granted">Granted</string>
+    <string name="permission_not_granted">Not granted</string>
+    <string name="action_grant">Grant</string>
+
+    <string name="status_running">Assistant is running</string>
+    <string name="status_stopped">Assistant is stopped</string>
+    <string name="action_start">Start assistant</string>
+    <string name="action_stop">Stop assistant</string>
+    <string name="start_hint">Grant display-over-other-apps access before starting the assistant.</string>
+    <string name="bubble_hint">The bubble can be dragged. Everything outside the bubble stays touchable for the game.</string>
+
+    <string name="settings_unavailable">CarromAI could not open the overlay settings screen. Open Android Settings, then Apps, then CarromAI, then Display over other apps.</string>
+
+    <string name="message_overlay_permission_missing">Overlay permission is missing, so the bubble was not shown.</string>
+    <string name="message_start_rejected">Android refused to start the assistant service. Start it from this screen while the app is visible.</string>
+    <string name="message_foreground_start_failed">The assistant could not post its foreground notification, so it stopped.</string>
+    <string name="message_overlay_attach_failed">The bubble could not be added to the screen.</string>
+
+    <string name="notification_channel_name">Assistant status</string>
+    <string name="notification_channel_description">Keeps the CarromAI bubble visible above other apps.</string>
+    <string name="notification_title">CarromAI is floating</string>
+    <string name="notification_text">Tap stop to remove the bubble.</string>
+    <string name="notification_action_stop">Stop</string>
+
+    <!-- Milestone 2.1: screen capture -->
+    <string name="capture_title">Screen capture</string>
+    <string name="capture_description">CarromAI needs Android\'s screen-capture permission to see the carrom board. Android asks for your consent every time capture starts.</string>
+    <string name="capture_status_running">Screen capture is running</string>
+    <string name="capture_status_stopped">Screen capture is stopped</string>
+    <string name="action_start_capture">Start screen capture</string>
+    <string name="action_stop_capture">Stop screen capture</string>
+    <string name="capture_hint">Android asks for consent each time. You can also end capture from the status bar while it runs.</string>
+
+    <string name="message_capture_consent_denied">Screen capture was not allowed, so nothing was captured.</string>
+    <string name="message_capture_consent_unavailable">This device could not show the screen-capture consent dialog.</string>
+    <string name="message_capture_foreground_failed">Android refused to start the capture service, so capture stopped. Allow screen capture again from this screen.</string>
+    <string name="message_capture_projection_failed">Android refused to start screen capture. Start it again from this screen.</string>
+    <string name="message_capture_stopped_by_system">Screen capture ended. Android stops capture when you lock the screen or stop sharing from the status bar.</string>
+
+    <!-- Milestone 2.2: temporary diagnostic preview -->
+    <string name="preview_title">Capture preview</string>
+    <string name="preview_description">Diagnostic preview of the capture pipeline. It updates only while this screen is visible; capture keeps running when the app is in the background.</string>
+    <string name="preview_unavailable">No preview yet. Start screen capture to see the latest frame.</string>
+    <string name="preview_content_description">Latest captured screen frame</string>
+    <string name="preview_size">Frame size: %1$d × %2$d px</string>
+    <string name="preview_pixel_format">Pixel format: %1$s</string>
+    <string name="preview_row_stride">Row stride: %1$d bytes</string>
+    <string name="preview_pixel_stride">Pixel stride: %1$d bytes</string>
+    <string name="preview_frame_index">Frame index: %1$d</string>
+    <string name="preview_dropped_frames">Dropped frames: %1$d</string>
+
+    <string name="capture_channel_name">Screen capture</string>
+    <string name="capture_channel_description">Shown while CarromAI is reading the screen.</string>
+    <string name="capture_notification_title">CarromAI is watching the board</string>
+    <string name="capture_notification_text">Screen capture is active. Tap stop to end it.</string>
+    <string name="capture_notification_action_stop">Stop</string>
+</resources>
