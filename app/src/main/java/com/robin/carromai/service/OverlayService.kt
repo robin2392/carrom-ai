@@ -13,11 +13,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import com.robin.carromai.MainActivity
 import com.robin.carromai.R
+import com.robin.carromai.overlay.BubblePanel
 import com.robin.carromai.overlay.CarromBubble
 import com.robin.carromai.overlay.OverlayStateOwner
 import com.robin.carromai.overlay.OverlayWindow
 import com.robin.carromai.permission.OverlayPermissions
 import com.robin.carromai.ui.theme.CarromAITheme
+import com.robin.carromai.vision.screen.MatchConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +68,10 @@ class OverlayService : LifecycleService() {
         // deadline would otherwise kill us and look like a crash to the user.
         if (!promoteToForeground()) return START_NOT_STICKY
 
+        // The panel's manual coin colours are the authoritative ownership answer, so they are loaded
+        // as soon as the assistant is up (and survive the bubble being closed and reopened).
+        MatchConfig.attach(this)
+
         if (!OverlayPermissions.canDrawOverlays(this)) {
             Log.w(TAG, "SYSTEM_ALERT_WINDOW is not granted")
             fail(AssistantMessage.OVERLAY_PERMISSION_MISSING)
@@ -87,6 +93,9 @@ class OverlayService : LifecycleService() {
         // disposing a composition against a destroyed lifecycle can throw.
         overlayWindow?.remove()
         overlayWindow = null
+        // Stated explicitly because the acceptance run could not tell which service had ended: the
+        // assistant is its own service, so closing the bubble or stopping it never ends capture.
+        Log.i(TAG, "Assistant stopped; the capture session is a separate service and stays running")
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         // Keep any failure message: stopSelf() runs on the failure path too, and wiping the
@@ -105,7 +114,7 @@ class OverlayService : LifecycleService() {
             savedStateRegistryOwner = OverlayStateOwner(),
         ).also { overlayWindow = it }
 
-        return window.show {
+        return window.show(focusableWhen = BubblePanel.expanded) {
             CarromAITheme {
                 CarromBubble()
             }

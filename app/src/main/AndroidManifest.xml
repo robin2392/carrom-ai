@@ -27,8 +27,17 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.CarromAI">
+        <!--
+            configChanges: the screen is a control panel, not an orientation-specific layout, and
+            analysis is started and stopped with this Activity's visibility. Recreating it for a
+            rotation would tear the analysis session down - and the capture session that is feeding
+            it keeps running with a tap that can no longer be re-attached - so a rotation would
+            silently end analysis for the rest of the capture session. Compose still recomposes
+            with the new configuration; only the Activity instance is kept.
+        -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.CarromAI"
@@ -65,6 +74,21 @@
         -->
         <service
             android:name=".capture.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!--
+            M2.3.3 throwaway probe (assumptions A4-A6). Not production code: it exists only to
+            script VirtualDisplay.setSurface / ImageReader replacement on a physical device.
+            Delete both probe entries once the probe has been run and its log recorded.
+        -->
+        <activity
+            android:name=".probe.SurfaceSwapProbeActivity"
+            android:exported="true"
+            android:label="Surface swap probe" />
+
+        <service
+            android:name=".probe.ProbeCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
     </application>

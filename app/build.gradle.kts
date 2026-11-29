@@ -17,6 +17,14 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // The OpenCV AAR ships native code for four ABIs (~113 MB in total). The target device is
+        // arm64, and x86_64 is kept so the app still runs in a desktop emulator; the obsolete 32-bit
+        // ABIs are dropped to keep the APK installable in a reasonable time. No NDK is needed here:
+        // the .so files are prebuilt and packaged by AGP.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     buildTypes {
@@ -46,6 +54,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.service)
+    implementation(libs.opencv)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

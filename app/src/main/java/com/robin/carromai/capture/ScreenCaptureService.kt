@@ -23,6 +23,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.robin.carromai.MainActivity
 import com.robin.carromai.R
+import com.robin.carromai.vision.AnalysisRuntime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -140,10 +141,12 @@ class ScreenCaptureService : Service() {
     override fun onDestroy() {
         // Reached after an explicit stop (both paths already tore the session down) and also when
         // the system kills the service. Teardown is idempotent, so calling it again is safe.
+        Log.i(TAG, "Capture service destroyed (session=${session != null}): explicit stop or system kill")
         session?.stopByApp()
         session = null
         // The preview dies with the session that produced it, before the service is gone.
         endPreviewSession()
+        stopAnalysis()
         visibilityJob?.cancel()
         visibilityJob = null
         serviceScope.cancel()
@@ -192,6 +195,7 @@ class ScreenCaptureService : Service() {
         session?.stopByApp()
         session = null
         endPreviewSession()
+        stopAnalysis()
 
         // Resolve the display size before redeeming the consent: the consent Intent is
         // single-use, so a failure here must not consume it.
@@ -220,14 +224,32 @@ class ScreenCaptureService : Service() {
         }
 
         val token = startPreviewSession()
+
+        // Capture owns analysis (F1): the vision session starts here, with the capture session it
+        // serves, and ends when that capture ends. It is started - and its tap attached to the
+        // engine it belongs to - before the session that delivers frames is built, so a failure to
+        // start analysis can never leave a half-wired session behind. A null tap means analysis
+        // could not start; capture then simply runs without it.
+        val tap = AnalysisRuntime.startCapture(width, height)
+        if (tap != null) {
+            Log.i(TAG, "Frame tap attached at ${width}x$height, feeding the raw analysis drain")
+        }
+
         val newSession = CaptureSession(
             onSystemStopped = ::onProjectionStoppedBySystem,
             onContentResized = { width, height ->
                 Log.i(TAG, "Captured content resized to ${width}x$height")
+                // Phase 5: the new geometry is live, so the tap retires the frame queued for the
+                // old one and resets its gate. The pool retires old-generation leases on the next
+                // acquire at the new size; the engine reallocates its destination the same way.
+                // The engine and its binding are untouched, so a rotation never disconnects analysis.
+                AnalysisRuntime.resizeCapture(width, height)
             },
+            onSwapFailed = { fail(CaptureMessage.PROJECTION_FAILED) },
             // Runs on the capture thread: it only offers the frame to the store, which decides
             // there (by token and by visibility) whether it is worth keeping.
             onPreview = { bitmap, info -> CapturePreview.publish(token, bitmap, info) },
+            frameTap = tap,
         )
         session = newSession
 
@@ -235,6 +257,7 @@ class ScreenCaptureService : Service() {
         if (!newSession.start(projection, width, height, densityDpi)) {
             session = null
             endPreviewSession()
+            stopAnalysis()
             return false
         }
 
@@ -252,6 +275,7 @@ class ScreenCaptureService : Service() {
     private fun onProjectionStoppedBySystem() {
         session = null
         endPreviewSession()
+        stopAnalysis()
         _state.value = CaptureState(capturing = false, message = CaptureMessage.STOPPED_BY_SYSTEM)
         removeForegroundNotification()
         stopSelf()
@@ -262,6 +286,7 @@ class ScreenCaptureService : Service() {
         session?.stopByApp()
         session = null
         endPreviewSession()
+        stopAnalysis()
         _state.value = CaptureState(capturing = false)
         removeForegroundNotification()
         stopSelf()
@@ -272,8 +297,21 @@ class ScreenCaptureService : Service() {
         session?.stopByApp()
         session = null
         endPreviewSession()
+        stopAnalysis()
         removeForegroundNotification()
         stopSelf()
+    }
+
+    /**
+     * Ends analysis for the capture session that has ended.
+     *
+     * One call handles the whole teardown: the tap is detached and closed (returning any frame the
+     * drain never took), and only then is the engine stopped, so its ordered pool disposal still runs
+     * behind the last queued drain. Idempotent, so every stop path may call it - including paths that
+     * never got as far as starting analysis.
+     */
+    private fun stopAnalysis() {
+        AnalysisRuntime.stopCapture()
     }
 
     /**

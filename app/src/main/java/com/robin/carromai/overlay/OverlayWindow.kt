@@ -20,13 +20,22 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Owns the single floating bubble window.
  *
- * The window is `WRAP_CONTENT` and `FLAG_NOT_FOCUSABLE`, so its touchable area is exactly the
- * bubble: every touch outside it lands on the carrom game underneath. Dragging is handled here
- * because moving the bubble means changing [WindowManager.LayoutParams], not Compose state.
+ * The window is `WRAP_CONTENT`, so its touchable area is exactly the bubble: every touch outside it
+ * lands on the carrom game underneath. It is `FLAG_NOT_FOCUSABLE` while collapsed - keyboard and back
+ * stay with the game - and becomes focusable while the panel is open, because the coin-description
+ * fields cannot accept typing otherwise. Dragging is handled here because moving the bubble means
+ * changing [WindowManager.LayoutParams], not Compose state.
  *
  * Must be used from the main thread (the service calls it from `onStartCommand`/`onDestroy`).
  */
@@ -41,6 +50,8 @@ class OverlayWindow(
 
     private var composeView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var focusJob: Job? = null
 
     /** True while the window is actually on screen, so repeated starts stay idempotent. */
     val isAttached: Boolean
@@ -50,7 +61,17 @@ class OverlayWindow(
      * Adds the bubble. Returns false when the system refuses the window (permission revoked,
      * bad token) so the caller can tear the whole service down instead of silently doing nothing.
      */
-    fun show(content: @Composable () -> Unit): Boolean {
+    /**
+     * Adds the bubble.
+     *
+     * @param focusableWhen when supplied, the window takes input focus while it emits `true` (the
+     *   panel is open) and gives it back when it emits `false` (collapsed). Without it the window is
+     *   always non-focusable, which is right for a bubble with no editable content.
+     */
+    fun show(
+        focusableWhen: StateFlow<Boolean>? = null,
+        content: @Composable () -> Unit,
+    ): Boolean {
         if (isAttached) return true
 
         val params = createLayoutParams()
@@ -77,6 +98,11 @@ class OverlayWindow(
             windowManager.addView(view, params)
             composeView = view
             layoutParams = params
+            focusJob = focusableWhen?.let { flow ->
+                scope.launch {
+                    flow.collect { focusable -> setFocusable(focusable) }
+                }
+            }
             true
         } catch (e: WindowManager.BadTokenException) {
             Log.e(TAG, "Overlay window rejected; SYSTEM_ALERT_WINDOW is missing or revoked", e)
@@ -89,8 +115,23 @@ class OverlayWindow(
         }
     }
 
+    /** Makes the window take input focus (panel open) or give it back to the game (collapsed). */
+    private fun setFocusable(focusable: Boolean) {
+        val view = composeView ?: return
+        val params = layoutParams ?: return
+        val notModal = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        params.flags = if (focusable) notModal else notModal or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+        runCatching { windowManager.updateViewLayout(view, params) }
+            .onFailure { Log.w(TAG, "Unable to change overlay focus", it) }
+    }
+
     /** Removes the window and disposes the composition. Safe to call more than once. */
     fun remove() {
+        focusJob?.cancel()
+        focusJob = null
+        scope.cancel()
         val view = composeView ?: return
         composeView = null
         layoutParams = null

@@ -54,7 +54,11 @@ import com.robin.carromai.service.AssistantMessage
 import com.robin.carromai.service.AssistantState
 import com.robin.carromai.service.OverlayService
 import com.robin.carromai.ui.theme.CarromAITheme
-import com.robin.carromai.vision.AnalysisRuntime
+import com.robin.carromai.vision.board.BoardDebug
+import com.robin.carromai.vision.screen.AnalyzeRequest
+import com.robin.carromai.vision.screen.AnalysisResult
+import com.robin.carromai.vision.screen.MatchConfig
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
@@ -64,6 +68,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Loads the saved manual coin colours, so the app screen shows the same answer as the bubble.
+        MatchConfig.attach(this)
         enableEdgeToEdge()
         setContent {
             CarromAITheme {
@@ -73,10 +79,18 @@ class MainActivity : ComponentActivity() {
                 // Same reasoning for the preview: it is published into a process-wide flow, so the
                 // Activity never needs (and never stores) a reference to the capture service.
                 val previewFrame by CapturePreview.frame.collectAsState()
+                // Board detection diagnostics: the detector publishes a rendered snapshot, the same
+                // way the capture layer publishes its preview.
+                val boardSnapshot by BoardDebug.snapshot.collectAsState()
+                // The last user-triggered analysis: one tap, one frame, one answer.
+                val analysis by AnalyzeRequest.result.collectAsState()
                 AssistantScreen(
                     assistantState = assistantState,
                     captureState = captureState,
                     previewFrame = previewFrame,
+                    boardSnapshot = boardSnapshot,
+                    analysis = analysis,
+                    onAnalyze = { AnalyzeRequest.request() },
                     overlayGranted = overlayGranted,
                     notificationsGranted = notificationsGranted,
                     overlaySettingsUnavailable = overlaySettingsUnavailable,
@@ -105,21 +119,24 @@ class MainActivity : ComponentActivity() {
      * Preview conversion is on only while this screen is visible. Capture itself is started and
      * stopped explicitly, so locking the phone or switching apps pauses the preview but keeps the
      * session running.
+     *
+     * Analysis is deliberately absent here: it belongs to the capture session (F1), so leaving this
+     * screen neither stops the vision engine nor detaches the frame tap. Only [onStop] of the capture
+     * service ends analysis.
      */
     override fun onStart() {
         super.onStart()
         CapturePreview.setUiVisible(true)
-        // Bring-up wiring for M2.3.2: analysis reads the preview flow, which only updates while
-        // this screen is visible. It is started and stopped with the screen, not with capture.
-        AnalysisRuntime.start()
+        // Rendering the detection overlay costs two small bitmaps per snapshot, so it follows the
+        // screen's visibility exactly like the preview does; detection itself never depends on it.
+        BoardDebug.enabled = true
     }
 
     override fun onStop() {
-        // Ends the analysis session (its queued frame and thread) before the preview stops
-        // producing, so nothing is analysed for a screen that is already leaving.
-        AnalysisRuntime.stop()
         // Set before super.onStop() so no frame is published for a screen that is already leaving.
+        // Analysis keeps running: it reads capture frames, not this screen.
         CapturePreview.setUiVisible(false)
+        BoardDebug.enabled = false
         super.onStop()
     }
 
@@ -134,6 +151,9 @@ private fun AssistantScreen(
     assistantState: AssistantState,
     captureState: CaptureState,
     previewFrame: PreviewFrame?,
+    boardSnapshot: BoardDebug.Snapshot?,
+    analysis: AnalysisResult?,
+    onAnalyze: () -> Unit,
     overlayGranted: Boolean,
     notificationsGranted: Boolean,
     overlaySettingsUnavailable: Boolean,
@@ -274,7 +294,238 @@ private fun AssistantScreen(
 
             HorizontalDivider()
 
+            AnalyzeSection(analysis = analysis, capturing = captureState.capturing, onAnalyze = onAnalyze)
+
+            HorizontalDivider()
+
             PreviewSection(previewFrame)
+
+            HorizontalDivider()
+
+            BoardSection(boardSnapshot)
+        }
+    }
+}
+
+/**
+ * Milestone 4.5: the user-triggered analysis.
+ *
+ * One button, one frame. The card answers the two questions the product cares about: can a shot be
+ * planned from this frame, and if not, what exactly is missing. The active turn appears only as one of
+ * the warnings, because the tap - not the HUD - is what asked for the analysis.
+ */
+@Composable
+private fun AnalyzeSection(
+    analysis: AnalysisResult?,
+    capturing: Boolean,
+    onAnalyze: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.analyze_title),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            text = stringResource(R.string.analyze_description),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(onClick = onAnalyze, enabled = capturing, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.analyze_action))
+        }
+        if (!capturing) {
+            Text(
+                text = stringResource(R.string.analyze_capture_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (analysis == null) {
+                    Text(
+                        text = stringResource(R.string.analyze_none),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val game = analysis.game
+                    val readiness = game.readiness
+                    Text(
+                        text = stringResource(if (readiness.canPlan) R.string.analyze_ready else R.string.analyze_blocked),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (readiness.canPlan) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                    readiness.blockers.forEach { blocker ->
+                        Text(
+                            text = "- ${blocker.label()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    readiness.warnings.forEach { warning ->
+                        Text(
+                            text = "- $warning",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = String.format(
+                            Locale.ROOT,
+                            "frame %dx%d, %.0f ms after the tap",
+                            game.screen?.layout?.screenWidth ?: 0,
+                            game.screen?.layout?.screenHeight ?: 0,
+                            analysis.latencyMs,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.ROOT,
+                            "coins: %d brighter / %d darker (+queen %s)",
+                            game.objects?.whiteCount ?: 0,
+                            game.objects?.blackCount ?: 0,
+                            if (game.queenState == com.robin.carromai.vision.screen.QueenState.ON_BOARD) "on board" else game.queenState.label(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.ROOT,
+                            "ownership: user %s / opponent %s (from %s)",
+                            game.userCoinColour.label(),
+                            game.opponentCoinColour.label(),
+                            game.playerColorMapping.source.label(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.ROOT,
+                            "remaining: user %s / opponent %s",
+                            game.userRemainingCoins?.toString() ?: "unknown",
+                            game.opponentRemainingCoins?.toString() ?: "unknown",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.ROOT,
+                            "my striker: %s (owner %s)",
+                            game.myStriker?.let { "(%.3f, %.3f) r=%.3f".format(Locale.ROOT, it.center.x, it.center.y, it.radius) }
+                                ?: "not found",
+                            game.myStriker?.owner?.label() ?: "-",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    game.objects?.baselineNotes?.forEach { note ->
+                        Text(
+                            text = "striker scan: $note",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Milestone 3 diagnostics: the detected board, its playable surface, the four ordered corners, the
+ * pocket centres and the rectified (top-down) board.
+ *
+ * Deliberately a card next to the existing diagnostics preview, not a new screen and not something in
+ * the floating bubble: this is how the board detection is inspected while the game runs elsewhere.
+ */
+@Composable
+private fun BoardSection(snapshot: BoardDebug.Snapshot?) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.board_title),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            text = stringResource(R.string.board_description),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (snapshot == null) {
+                    Text(
+                        text = stringResource(R.string.board_unavailable),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(text = snapshot.title, style = MaterialTheme.typography.titleSmall)
+                    snapshot.lines.forEach { line ->
+                        Text(text = line, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Image(
+                        bitmap = snapshot.overlay.asImageBitmap(),
+                        contentDescription = stringResource(R.string.board_overlay_description),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    snapshot.rectified?.let { rectified ->
+                        Text(
+                            text = stringResource(R.string.board_rectified_description),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Image(
+                            bitmap = rectified.asImageBitmap(),
+                            contentDescription = stringResource(R.string.board_rectified_description),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    snapshot.objects?.let { objects ->
+                        Text(
+                            text = stringResource(R.string.board_objects_description),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Image(
+                            bitmap = objects.asImageBitmap(),
+                            contentDescription = stringResource(R.string.board_objects_description),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    snapshot.objectLines.forEach { line ->
+                        Text(text = line, style = MaterialTheme.typography.bodySmall)
+                    }
+                    snapshot.screen?.let { screen ->
+                        Text(
+                            text = "Match HUD (M4.4)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Image(
+                            bitmap = screen.asImageBitmap(),
+                            contentDescription = "Full screen with the measured HUD regions",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    snapshot.screenLines.forEach { line ->
+                        Text(text = line, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
     }
 }
@@ -493,6 +744,9 @@ private fun AssistantScreenPreview() {
             assistantState = AssistantState(running = false),
             captureState = CaptureState(),
             previewFrame = null,
+            boardSnapshot = null,
+            analysis = null,
+            onAnalyze = {},
             overlayGranted = false,
             notificationsGranted = false,
             overlaySettingsUnavailable = false,

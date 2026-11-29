@@ -59,6 +59,23 @@
     <string name="preview_frame_index">Frame index: %1$d</string>
     <string name="preview_dropped_frames">Dropped frames: %1$d</string>
 
+    <!-- Milestone 3: board detection diagnostics -->
+    <string name="board_title">Board detection</string>
+    <string name="board_description">Diagnostic view of the detected carrom board: outer frame, playable surface, ordered corners, pockets and the rectified board. It updates only while this screen is visible.</string>
+    <string name="board_unavailable">No board detected yet. Start screen capture, then open the carrom game.</string>
+    <string name="board_overlay_description">Detected board drawn on the captured frame</string>
+    <string name="board_rectified_description">Rectified top-down board</string>
+    <string name="board_objects_description">Detected pieces on the rectified board: white coins, black coins, queen, striker and uncertain objects.</string>
+
+    <!-- Milestone 4.5: user-triggered analysis -->
+    <string name="analyze_title">Analyse</string>
+    <string name="analyze_description">Tap Analyse on your own turn. The tap is the instruction: one captured frame is read for the board, the pieces, the HUD puck icons and your striker, and the result is shown here. Nothing waits for a turn indicator.</string>
+    <string name="analyze_action">Analyse now</string>
+    <string name="analyze_capture_hint">Start screen capture first: there is no frame to read otherwise.</string>
+    <string name="analyze_none">No analysis yet. Tap Analyse while the carrom game is on screen.</string>
+    <string name="analyze_ready">Ready for shot planning</string>
+    <string name="analyze_blocked">Blocked</string>
+
     <string name="capture_channel_name">Screen capture</string>
     <string name="capture_channel_description">Shown while CarromAI is reading the screen.</string>
     <string name="capture_notification_title">CarromAI is watching the board</string>

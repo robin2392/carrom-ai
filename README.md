@@ -45,7 +45,7 @@ export ANDROID_HOME="$LOCALAPPDATA/Android/Sdk"
 
 ## Unit tests
 
-116 JVM unit tests (capture pipeline, teardown ordering, preview gating, vision models, grayscale
+124 JVM unit tests (capture pipeline, teardown ordering, preview gating, vision models, grayscale
 conversion, crop/resize, buffer pool, frame queue):
 
 ```bash
@@ -108,7 +108,8 @@ vision/
 ├── source/      PreviewBitmapSource (reads CapturePreview.frame)
 ├── pipeline/    FrameQueue (depth 1, drop-oldest, stale-session rejection),
 │                AnalysisFrame/AnalysisOutcome, VisionEngine (HandlerThread "carrom-vision")
-└── AnalysisRuntime  (process-wide start/stop, called from MainActivity.onStart/onStop)
+└── AnalysisRuntime  (process-wide; driven by ScreenCaptureService, never by the Activity:
+│                    AnalysisLifecycle keeps one engine + one frame tap per capture session)
 ```
 
 Design points:
@@ -138,7 +139,7 @@ app/src/main/java/com/robin/carromai/
 ├── permission/                overlay + notification permission helpers
 ├── ui/theme/                  Compose theme
 └── vision/                    M2.3.2 image-analysis foundation
-app/src/test/java/…            JVM unit tests (116)
+app/src/test/java/…            JVM unit tests (124)
 app/src/androidTest/java/…     template instrumented test
 ```
 

@@ -54,6 +54,21 @@ internal class CaptureSession(
      * callback, which never recycles it. Silent until [setPreviewActive] turns conversion on.
      */
     private val onPreview: (Bitmap, FrameInfo) -> Unit = { _, _ -> },
+    /**
+     * Optional second consumer of every captured frame, or null when analysis is not running.
+     *
+     * Registered on the reader before the first frame arrives and cleared by the reader's own
+     * [FrameReader.release]. The session neither owns nor closes it: the service does, in the same
+     * teardown funnel that ends the preview session.
+     */
+    private val frameTap: FrameTap? = null,
+    /**
+     * The projection can no longer put its display on a live surface; the session is unusable.
+     *
+     * Only reachable from a failed swap's attach phase (§9.3 phase 4): the display would otherwise
+     * point at a released surface and every later frame would be lost silently.
+     */
+    private val onSwapFailed: () -> Unit = {},
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -71,6 +86,9 @@ internal class CaptureSession(
 
     /** Every acquired resource, released in reverse order by [releaseResources]. */
     private val teardown = CaptureTeardown()
+
+    /** The swap decisions; seeded with the geometry the reader was created at (§9.3 phase 0). */
+    private val resizeCoordinator = ResizeCoordinator()
 
     /** True while the projection and its display are live (false before start and after stop). */
     val isCapturing: Boolean
@@ -106,15 +124,12 @@ internal class CaptureSession(
          * API 34+: the captured region changed size (rotation, or an app window being resized).
          * The correct response is to resize the existing display - never to create a second one.
          *
-         * Known limitation, fixed in the rotation step: only the display is resized here. The
-         * [FrameReader] still holds an `ImageReader` built for the old size, so frames stop being
-         * delivered until it is replaced. Frames are not consumed yet in this step, so nothing is
-         * lost that this step needs.
+         * The whole recovery runs through [handleContentResize]: detach consumers, detach the
+         * producer, resize, replace the reader, attach the producer, reset the consumers (§9.3).
          */
         override fun onCapturedContentResize(width: Int, height: Int) {
             Log.i(TAG, "Captured content is now ${width}x$height")
-            resizeDisplay(width, height)
-            onContentResized(width, height)
+            handleContentResize(width, height)
         }
     }
 
@@ -159,6 +174,8 @@ internal class CaptureSession(
             // The preview callback is handed straight through: it is invoked on the capture thread
             // and decides there whether the frame should be delivered further.
             val reader = FrameReader(onPreview = onPreview)
+            // Installed before start(), so it is in place before the first frame can arrive.
+            reader.setFrameTap(frameTap)
             frameReader = reader
             if (!reader.start(width, height)) {
                 Log.e(TAG, "Unable to start the frame reader for ${width}x$height")
@@ -195,6 +212,10 @@ internal class CaptureSession(
             // Registered last, so it is released first: the producer stops before its surface goes.
             teardown.add(STEP_VIRTUAL_DISPLAY) { display.release() }
 
+            // The initial configuration is the coordinator's starting geometry, so the platform's
+            // first callback for the same size is recognised as a no-op.
+            resizeCoordinator.configure(width, height)
+
             Log.i(TAG, "Capturing ${width}x$height @${densityDpi}dpi into an ImageReader")
             true
         } catch (e: RuntimeException) {
@@ -213,6 +234,7 @@ internal class CaptureSession(
     fun stopByApp() {
         if (released) return
 
+        Log.i(TAG, "Explicit stop: releasing the display, the frame reader and the projection")
         stopRequestedByApp = true
         val activeProjection = projection
 
@@ -235,6 +257,9 @@ internal class CaptureSession(
         if (released) return
         released = true
 
+        // Every outstanding swap epoch is stale from here on (§9.4 rule 2).
+        resizeCoordinator.onRelease()
+
         // Cleared before anything is released, so a late resize or callback finds no live session.
         projection = null
         virtualDisplay = null
@@ -251,6 +276,104 @@ internal class CaptureSession(
         )
     }
 
+    /**
+     * Phase 0, and the entry point of every resize (proposal §9.3).
+     *
+     * Coalesces the callbacks a rotation produces: at most one swap runs at a time and the newest
+     * pending size is the one that follows.
+     */
+    private fun handleContentResize(width: Int, height: Int) {
+        if (released) return
+
+        when (val decision = resizeCoordinator.request(width, height)) {
+            is ResizeCoordinator.Decision.Ignored -> return
+
+            is ResizeCoordinator.Decision.Queued -> {
+                Log.i(TAG, "Resize to ${width}x$height queued; a swap is already running")
+                return
+            }
+
+            is ResizeCoordinator.Decision.Begin -> beginSwap(decision)
+        }
+    }
+
+    /** Phases 1-5 for one epoch. Every phase re-checks the epoch, so a stop or a newer swap wins. */
+    private fun beginSwap(request: ResizeCoordinator.Decision.Begin) {
+        val epoch = request.epoch
+        val reader = frameReader
+        if (reader == null) {
+            // No reader to swap: the session is stopping.
+            startNextSwap(resizeCoordinator.abort(epoch))
+            return
+        }
+
+        // The watchdog: if the epoch never finishes, analysis stays paused and this is recorded - the
+        // session is not killed over an unproven swap.
+        mainHandler.postDelayed({ watchSwap(epoch) }, SWAP_WATCHDOG_MILLIS)
+
+        reader.beginSurfaceSwap(epoch) { detached ->
+            val display = virtualDisplay
+            if (!detached || released || display == null) {
+                // Phase 1 refused, or the session ended meanwhile: put the reader back as it was.
+                reader.abortSurfaceSwap()
+                startNextSwap(resizeCoordinator.abort(epoch))
+                return@beginSurfaceSwap
+            }
+
+            // Phase 2: the producer must stop before its surface can be replaced (§9.6 A4).
+            val detachedProducer = runCatching { display.setSurface(null) }.isSuccess
+            if (!detachedProducer) {
+                Log.w(TAG, "VirtualDisplay refused to detach its surface; keeping the old geometry")
+                reader.abortSurfaceSwap()
+                startNextSwap(resizeCoordinator.abort(epoch))
+                return@beginSurfaceSwap
+            }
+
+            resizeDisplay(request.width, request.height)
+
+            // Phase 3: replace the reader on the capture thread.
+            reader.completeSurfaceSwap(epoch, request.width, request.height) { newSurface ->
+                if (newSurface == null) {
+                    // The old surface was never released and the display still targets it.
+                    val restored = runCatching { display.setSurface(reader.surface) }.isSuccess
+                    if (!restored) Log.w(TAG, "Unable to restore the previous capture surface")
+                    startNextSwap(resizeCoordinator.abort(epoch))
+                    return@completeSurfaceSwap
+                }
+
+                if (released) return@completeSurfaceSwap
+
+                // Phase 4: attach the producer to the new surface.
+                val attached = runCatching { display.setSurface(newSurface) }.isSuccess
+                if (!attached) {
+                    Log.e(TAG, "Unable to attach the resized capture surface; ending the session")
+                    onSwapFailed()
+                    return@completeSurfaceSwap
+                }
+
+                // Phase 5: the new geometry is live. Consumers reset before the next frame arrives.
+                onContentResized(request.width, request.height)
+                Log.i(TAG, "Capture configuration is now ${request.width}x${request.height}")
+
+                startNextSwap(resizeCoordinator.complete(epoch, request.width, request.height))
+            }
+        }
+    }
+
+    /** Starts the newest request that was waiting behind a finished swap, if there is one. */
+    private fun startNextSwap(next: ResizeCoordinator.Decision.Begin?) {
+        if (released) return
+        if (next == null) return
+        beginSwap(next)
+    }
+
+    /** Records an epoch that never completed; the session keeps running (§9.3 watchdog row). */
+    private fun watchSwap(epoch: Long) {
+        if (released) return
+        if (!resizeCoordinator.isInFlight(epoch)) return
+        Log.w(TAG, "Resize epoch $epoch has not completed; analysis stays paused for that geometry")
+    }
+
     private fun resizeDisplay(width: Int, height: Int) {
         val display = virtualDisplay ?: return
         runCatching { display.resize(width, height, densityDpi) }
@@ -265,5 +388,8 @@ internal class CaptureSession(
         const val STEP_PROJECTION_CALLBACK = "projection callback"
         const val STEP_FRAME_READER = "frame reader"
         const val STEP_VIRTUAL_DISPLAY = "virtual display"
+
+        /** How long a swap may stay unfinished before it is reported (§9.3 watchdog). */
+        const val SWAP_WATCHDOG_MILLIS = 2_000L
     }
 }
